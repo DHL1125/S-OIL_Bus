@@ -1,0 +1,71 @@
+name: S-OIL Bus Validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - '.github/workflows/bus-validation.yml'
+  pull_request:
+    paths:
+      - 'index.html'
+      - '.github/workflows/bus-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate bus map
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check HTML, JavaScript and route data
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const assert = require('node:assert/strict');
+
+          const html = fs.readFileSync('index.html', 'utf8');
+          assert.match(html, /<!doctype html>/i, 'Missing HTML doctype');
+          assert.match(html, /<\/html\s*>/i, 'Missing closing HTML tag');
+
+          for (const id of ['map', 'routes', 'stops', 'destinationQuery', 'recommend', 'exportHtml']) {
+            assert.ok(html.includes('id="' + id + '"'), 'Missing element: ' + id);
+          }
+
+          const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+          const seedScript = scripts.find(match => /\bid=["']seed["']/i.test(match[1]));
+          assert.ok(seedScript, 'Missing embedded route-data JSON');
+          const seed = JSON.parse(seedScript[2]);
+          assert.ok(Array.isArray(seed.routes) && seed.routes.length > 0, 'No routes found');
+
+          const routeIds = new Set();
+          for (const route of seed.routes) {
+            assert.ok(typeof route.id === 'string' && route.id, 'Route ID is missing');
+            assert.ok(typeof route.name === 'string' && route.name, 'Route name is missing');
+            assert.ok(Array.isArray(route.stops) && route.stops.length > 0, 'Route has no stops: ' + route.id);
+            assert.ok(!routeIds.has(route.id), 'Duplicate route ID: ' + route.id);
+            routeIds.add(route.id);
+          }
+
+          const displayedCount = html.match(/전체\s*(\d+)개\s*노선/);
+          assert.ok(displayedCount, 'Displayed route count is missing');
+          assert.equal(Number(displayedCount[1]), seed.routes.length, 'Displayed route count differs from JSON data');
+
+          const jsScripts = scripts.filter(match =>
+            !/\btype=["']application\/json["']/i.test(match[1]) && !/\bsrc\s*=/i.test(match[1])
+          );
+          assert.ok(jsScripts.length > 0, 'No inline JavaScript found');
+          for (const script of jsScripts) {
+            new vm.Script(script[2], { filename: 'index.html inline JavaScript' });
+          }
+
+          console.log('PASS: HTML structure, JavaScript syntax and ' + seed.routes.length + ' routes verified.');
+          NODE
